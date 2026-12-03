@@ -1,42 +1,58 @@
-// Barangay admin > Evacuation centers.
+// Super admin > Evacuation centers: update any center and ADD new ones.
+import { sb } from "../api.js";
 import { bindActions, esc, fetchShelters, isEditing, shelterCard } from "../shared.js";
+import { barangayList, filterBar } from "./filter.js";
 
-export async function mountCenters(el, ctx) {
+export async function mountCenters(el, params) {
+  const scope = Number(params.get("b")) || null;
   const abort = new AbortController();
   let alive = true;
+  const q = (s) => el.querySelector(s);
 
+  const list = await barangayList();
   el.innerHTML = `
-    <h3>${esc(ctx.barangayName)}</h3>
-    <div id="mine"></div>
-    <h3 style="margin-top:22px">Other barangays <span class="count">view only</span></h3>
-    <div id="others"></div>`;
+    <div id="fbar"></div>
+    <details class="card">
+      <summary><b>Add evacuation center</b></summary>
+      <label for="sn">Name</label><input id="sn" type="text" maxlength="80" placeholder="e.g. Tinambacan Elementary School">
+      <label for="sb">Barangay</label>
+      <select id="sb">${list.map((b) => `<option value="${b.id}"${b.id === scope ? " selected" : ""}>${esc(b.name)}</option>`).join("")}</select>
+      <label for="sc">Capacity (people)</label><input id="sc" type="number" min="1">
+      <p id="serr" style="color:#e0312b"></p>
+      <button class="btn" id="sadd" style="margin-top:8px">Add center</button>
+    </details>
+    <div id="list"></div>`;
+  await filterBar(q("#fbar"), "centers", scope);
 
   async function load() {
-    const all = await fetchShelters();
-    if (!alive || !all) return;
-    if (isEditing(el)) return; // do not wipe a number the admin is typing
-
-    const byName = (a, b) =>
-      (a.barangays?.name || "").localeCompare(b.barangays?.name || "") || a.name.localeCompare(b.name);
-    const mine = all.filter((s) => s.barangay_id === ctx.barangayId);
-    const others = all.filter((s) => s.barangay_id !== ctx.barangayId).sort(byName);
-
-    el.querySelector("#mine").innerHTML =
-      mine.map((s) => shelterCard(s, { canEdit: true, showWhere: false })).join("") ||
-      '<p class="empty">No evacuation center is assigned to your barangay yet. Ask the city DRRMO to add one.</p>';
-    el.querySelector("#others").innerHTML =
-      others.map((s) => shelterCard(s, { canEdit: false, showWhere: true })).join("") ||
-      '<p class="empty">No other evacuation centers yet.</p>';
+    const data = await fetchShelters({ barangayId: scope });
+    if (!alive || !data) return;
+    if (isEditing(q("#list"))) return; // do not wipe a number being typed
+    const sorted = [...data].sort(
+      (a, b) => (a.barangays?.name || "").localeCompare(b.barangays?.name || "") || a.name.localeCompare(b.name),
+    );
+    q("#list").innerHTML =
+      sorted.map((s) => shelterCard(s, { canEdit: true, showWhere: !scope })).join("") ||
+      '<p class="empty">No evacuation centers yet.</p>';
   }
 
-  bindActions(load, abort.signal); // the Update buttons
-  await load();
-
-  return {
-    refresh: load,
-    stop() {
-      alive = false;
-      abort.abort();
-    },
+  q("#sadd").onclick = async () => {
+    const name = q("#sn").value.trim();
+    const barangay_id = Number(q("#sb").value);
+    const capacity = Number(q("#sc").value);
+    if (!name || !barangay_id || !Number.isInteger(capacity) || capacity < 1) {
+      q("#serr").textContent = "Enter a name, a barangay and a capacity of at least 1.";
+      return;
+    }
+    const { error } = await sb.from("shelters").insert({ name, barangay_id, capacity });
+    q("#serr").textContent = error ? error.message : "";
+    if (error) return;
+    q("#sn").value = "";
+    q("#sc").value = "";
+    load();
   };
+
+  bindActions(load, abort.signal);
+  await load();
+  return { refresh: load, stop() { alive = false; abort.abort(); } };
 }
